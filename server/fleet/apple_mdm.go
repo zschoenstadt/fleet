@@ -919,7 +919,8 @@ type SCEPIdentityAssociation struct {
 	// the proper enrollment profile.
 	EnrollmentType string `db:"type"`
 	// DEPAssignedToFleet indicates whether the device is assigned to the fleet via AB.
-	DEPAssignedToFleet bool `db:"dep_assigned_to_fleet"`
+	DEPAssignedToFleet   bool `db:"dep_assigned_to_fleet"`
+	ManualIPadEnrollment bool `db:"manual_ipad_enrollment"`
 }
 
 type DeviceInfoForACMERenewal struct {

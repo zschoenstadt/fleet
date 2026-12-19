@@ -3452,6 +3452,12 @@ func testSCEPRenewalHelpers(t *testing.T, ds *Datastore) {
 	// expired cert for a host migrated using touchless migration
 	hMigrated := setHost(time.Now().AddDate(-1, -1, 0), false)
 	ExecAdhocSQL(t, ds, func(q sqlx.ExtContext) error {
+		_, err := q.ExecContext(ctx, `UPDATE hosts SET platform = 'ipados' WHERE id IN (?, ?)`, h1.ID, h2.ID)
+		return err
+	})
+	require.NoError(t, ds.SetOrUpdateMDMData(ctx, h1.ID, false, true, "https://example.org", false, "Fleet", "", fleet.PersonalEnrollmentTypeNone))
+	require.NoError(t, ds.SetOrUpdateMDMData(ctx, h2.ID, false, true, "https://example.org", true, "Fleet", "", fleet.PersonalEnrollmentTypeNone))
+	ExecAdhocSQL(t, ds, func(q sqlx.ExtContext) error {
 		_, err := q.ExecContext(ctx, `
                   UPDATE nano_enrollments
                   SET enrolled_from_migration = 1
@@ -3465,7 +3471,9 @@ func testSCEPRenewalHelpers(t *testing.T, ds *Datastore) {
 	require.NoError(t, err)
 	require.Len(t, assocs, 3)
 	require.Equal(t, h1.UUID, assocs[0].HostUUID)
+	require.True(t, assocs[0].ManualIPadEnrollment)
 	require.Equal(t, h2.UUID, assocs[1].HostUUID)
+	require.False(t, assocs[1].ManualIPadEnrollment)
 	require.Equal(t, hMigrated.UUID, assocs[2].HostUUID)
 	require.True(t, assocs[2].EnrolledFromMigration)
 

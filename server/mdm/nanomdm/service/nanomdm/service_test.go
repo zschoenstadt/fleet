@@ -25,7 +25,6 @@ import (
 
 func TestIPadRemovalRenewal(t *testing.T) {
 	const password = `synthetic<&"$FLEET_SECRET_TEST`
-	t.Setenv("FLEET_MDM_IPAD_REMOVAL_UDIDS", "first,second")
 	marker := fleet.HostSecretPlaceholder(fleet.HostSecretIPadSCEPChallenge)
 	queued, err := apple_mdm.GenerateEnrollmentProfileMobileconfig("Test", "https://example.org", marker, "topic", apple_mdm.MDMAccessRightAll, false)
 	require.NoError(t, err)
@@ -36,7 +35,7 @@ func TestIPadRemovalRenewal(t *testing.T) {
 	}{
 		{"first iPad", "first", password, ""},
 		{"second iPad", "second", password + "\n", ""},
-		{"not listed", "other", password, "target"},
+		{"disabled after queueing", "first", password, "target"},
 		{"missing", "first", "", "cannot read"},
 		{"unreadable", "first", "", "cannot read"},
 		{"empty", "first", "", "invalid"},
@@ -48,7 +47,9 @@ func TestIPadRemovalRenewal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "removal")
-			if tc.name == "unreadable" {
+			if tc.name == "disabled after queueing" {
+				path = ""
+			} else if tc.name == "unreadable" {
 				path = t.TempDir()
 			} else if tc.name != "missing" {
 				require.NoError(t, os.WriteFile(path, []byte(tc.secret), 0600))
@@ -93,7 +94,9 @@ func TestIPadRemovalRenewal(t *testing.T) {
 				require.NotNil(t, failure)
 				require.Contains(t, failure.ErrorChain[0].LocalizedDescription, tc.failure)
 				require.NotContains(t, string(failure.Raw), "synthetic")
-				require.NotContains(t, string(failure.Raw), path)
+				if path != "" {
+					require.NotContains(t, string(failure.Raw), path)
+				}
 				return
 			}
 			require.Nil(t, failure)

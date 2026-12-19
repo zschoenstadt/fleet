@@ -10,24 +10,18 @@ import (
 	"howett.net/plist"
 )
 
-// IPadRemovalEnabled matches the operator's list of supervised Company-owned
-// OTA iPads. Renewals don't retain proof of supervision or the original route.
-func IPadRemovalEnabled(udid string) bool {
-	for id := range strings.SplitSeq(os.Getenv("FLEET_MDM_IPAD_REMOVAL_UDIDS"), ",") {
-		if udid != "" && strings.EqualFold(strings.TrimSpace(id), udid) {
-			return true
-		}
-	}
-	return false
+const iPadRemovalPasswordFile = "FLEET_MDM_IPAD_REMOVAL_PASSWORD_FILE"
+
+// IPadRemovalEnabled checks configuration, not readability. A broken mount
+// must fail delivery rather than silently generate an unprotected profile.
+func IPadRemovalEnabled() bool {
+	return os.Getenv(iPadRemovalPasswordFile) != ""
 }
 
 // WithIPadRemovalPassword is only for the final in-memory profile, immediately
 // before signing. Never enqueue its result.
-func WithIPadRemovalPassword(profile []byte, udid string) ([]byte, error) {
-	if !IPadRemovalEnabled(udid) {
-		return nil, errors.New("iPad removal password not enabled for this device")
-	}
-	data, err := os.ReadFile(os.Getenv("FLEET_MDM_IPAD_REMOVAL_PASSWORD_FILE"))
+func WithIPadRemovalPassword(profile []byte) ([]byte, error) {
+	data, err := os.ReadFile(os.Getenv(iPadRemovalPasswordFile))
 	if err != nil {
 		return nil, errors.New("cannot read iPad removal password")
 	}

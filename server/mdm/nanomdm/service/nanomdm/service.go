@@ -399,7 +399,7 @@ func (s *Service) CommandAndReportResults(r *mdm.Request, results *mdm.CommandRe
 		profile := string(cmd.Raw)
 		if protectedRenewal {
 			resolved := results.Resolved()
-			if resolved == nil || resolved.Type != mdm.Device || !mobileconfig.IPadRemovalEnabled(results.UDID) ||
+			if resolved == nil || resolved.Type != mdm.Device || !mobileconfig.IPadRemovalEnabled() ||
 				strings.Count(profile, ipadChallenge) != 1 || !strings.Contains(profile, "<string>"+ipadChallenge+"</string>") {
 				storeFailedResult("invalid protected iPad renewal target or challenge")
 				return nil, nil
@@ -414,7 +414,7 @@ func (s *Service) CommandAndReportResults(r *mdm.Request, results *mdm.CommandRe
 		}
 		unsigned := []byte(hostExpanded)
 		if protectedRenewal {
-			unsigned, err = mobileconfig.WithIPadRemovalPassword(unsigned, results.UDID)
+			unsigned, err = mobileconfig.WithIPadRemovalPassword(unsigned)
 			if err != nil {
 				storeFailedResult(err.Error())
 				return nil, nil

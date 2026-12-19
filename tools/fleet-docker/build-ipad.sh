@@ -58,6 +58,7 @@ git archive "$revision" | docker run "${limits[@]}" -i --user "$(id -u):$(id -g)
     compgen -G "assets/bundle-*.css" >/dev/null
     grep -aFq FLEET_MDM_IPAD_REMOVAL_PASSWORD_FILE build/fleet
     grep -aFq IPAD_SCEP_CHALLENGE build/fleet
+    grep -aFq com.apple.profileRemovalPassword build/fleet
     install -m 755 build/fleet /out/fleet
 ' build "$revision"
 

@@ -6248,17 +6248,16 @@ func TestRenewSCEPCertificatesBranches(t *testing.T) {
 			expectedError: true,
 		},
 		{
-			name: "only listed Company-owned iPads queue the protected renewal marker",
+			name: "only manual Company-owned iPads queue the protected renewal marker",
 			customExpectations: func(t *testing.T, ds *mock.Store, cfg *config.FleetConfig, appleStore *mdmmock.MDMAppleStore, commander *apple_mdm.MDMAppleCommander) {
-				t.Setenv("FLEET_MDM_IPAD_REMOVAL_UDIDS", "first, second, personal, automated")
-				t.Setenv("FLEET_MDM_IPAD_REMOVAL_PASSWORD_FILE", "")
+				t.Setenv("FLEET_MDM_IPAD_REMOVAL_PASSWORD_FILE", "not-mounted-at-queue-time")
 				ds.GetHostCertAssociationsToExpireFunc = func(context.Context, int, int) ([]fleet.SCEPIdentityAssociation, error) {
 					return []fleet.SCEPIdentityAssociation{
-						{HostUUID: "first", EnrollmentType: "Device"},
+						{HostUUID: "first", EnrollmentType: "Device", ManualIPadEnrollment: true},
 						{HostUUID: "other", EnrollmentType: "Device"},
-						{HostUUID: "second", EnrollmentType: "Device"},
-						{HostUUID: "automated", EnrollmentType: "Device", DEPAssignedToFleet: true},
-						{HostUUID: "personal", EnrollmentType: "Device"},
+						{HostUUID: "second", EnrollmentType: "Device", ManualIPadEnrollment: true},
+						{HostUUID: "automated", EnrollmentType: "Device", ManualIPadEnrollment: true, DEPAssignedToFleet: true},
+						{HostUUID: "personal", EnrollmentType: "Device", ManualIPadEnrollment: true},
 					}, nil
 				}
 				ds.GetHostMDMAppleEnrollmentPermissionsFunc = func(_ context.Context, id string) (*fleet.HostMDMApplePermissions, error) {
@@ -6268,6 +6267,7 @@ func TestRenewSCEPCertificatesBranches(t *testing.T) {
 				appleStore.EnqueueCommandFunc = func(_ context.Context, ids []string, cmd *mdm.CommandWithSubtype) (map[string]error, error) {
 					require.Equal(t, mdm.CommandSubtypeProfileWithSecrets, cmd.Subtype)
 					require.NotContains(t, string(cmd.Raw), "RemovalPassword")
+					require.NotContains(t, string(cmd.Raw), "not-mounted-at-queue-time")
 					if strings.Contains(string(cmd.Raw), fleet.HostSecretPlaceholder(fleet.HostSecretIPadSCEPChallenge)) {
 						protected = append(protected, ids...)
 					} else {
@@ -6285,9 +6285,10 @@ func TestRenewSCEPCertificatesBranches(t *testing.T) {
 		{
 			name: "InstallProfile for hostsWithoutRefs",
 			customExpectations: func(t *testing.T, ds *mock.Store, cfg *config.FleetConfig, appleStore *mdmmock.MDMAppleStore, commander *apple_mdm.MDMAppleCommander) {
+				t.Setenv("FLEET_MDM_IPAD_REMOVAL_PASSWORD_FILE", "")
 				var wantCommandUUID string
 				ds.GetHostCertAssociationsToExpireFunc = func(ctx context.Context, expiryDays int, limit int) ([]fleet.SCEPIdentityAssociation, error) {
-					return []fleet.SCEPIdentityAssociation{{HostUUID: "hostUUID1", EnrollReference: ""}}, nil
+					return []fleet.SCEPIdentityAssociation{{HostUUID: "hostUUID1", EnrollmentType: "Device", ManualIPadEnrollment: true}}, nil
 				}
 
 				appleStore.EnqueueCommandFunc = func(ctx context.Context, id []string, cmd *mdm.CommandWithSubtype) (map[string]error,

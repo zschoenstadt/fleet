@@ -2222,6 +2222,8 @@ func (ds *Datastore) GetHostCertAssociationsToExpire(ctx context.Context, expiry
 SELECT
     h.uuid AS host_uuid,
 	hda.host_id IS NOT NULL AS dep_assigned_to_fleet,
+    MIN(IF(h.platform = 'ipados' AND hm.enrolled = 1 AND hm.installed_from_dep = 0
+        AND hm.is_personal_enrollment = 0, 1, 0)) AS manual_ipad_enrollment,
     ncaa.sha256 AS sha256,
     COALESCE(MAX(hm.fleet_enroll_ref), '') AS enroll_reference,
     ne.enrolled_from_migration,

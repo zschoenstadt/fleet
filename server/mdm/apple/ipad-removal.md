@@ -1,6 +1,6 @@
 # iPad removal password prototype
 
-This fork tests one shared removal password for supervised iPads enrolled through **Company-owned** QR/Safari. It's off by default. It follows [Apple's password payload example](https://developer.apple.com/documentation/devicemanagement/profileremovalpassword) and never sets `PayloadRemovalDisallowed`.
+This fork tests one shared removal password for all iPads enrolled through **Company-owned** QR/Safari. It's off by default. It follows [Apple's password payload example](https://developer.apple.com/documentation/devicemanagement/profileremovalpassword) and never sets `PayloadRemovalDisallowed`.
 
 ## Build a local test image
 
@@ -16,10 +16,10 @@ Look for `Verified fleet-local:5.0.0-ipad-<short SHA>` after the offline version
 
 ## Removal settings
 
-`FLEET_MDM_IPAD_REMOVAL_UDIDS` lists device UDIDs separated by commas. Only list supervised iPads that use this enrollment route. Fleet checks the bound UDID and reported iPad product during OTA enrollment. Normal SCEP renewals use the list again, not the original certificate. They exclude Personal, automated enrollment assignments, migrations, and enrollment references. The list is an operator assertion, not proof of supervision or enrollment history.
+Set `FLEET_MDM_IPAD_REMOVAL_PASSWORD_FILE` to the path of a protected, read-only file that Fleet can read. Leave it unset or empty for standard Fleet behavior. The file must contain one nonblank UTF-8 line. Fleet ignores one final LF or CRLF. Keep the password in a password manager. Signing doesn't encrypt the profile, so don't capture or log response bodies.
 
-`FLEET_MDM_IPAD_REMOVAL_PASSWORD_FILE` points to a protected, read-only file containing one nonblank UTF-8 line. Fleet ignores one final LF or CRLF. Keep the password in a password manager. Signing doesn't encrypt the profile, so don't capture or log response bodies.
+Fleet checks the reported product during enrollment. Normal SCEP renewals use Fleet's current iPadOS and manual enrollment records, including for existing iPads. Fleet excludes Personal, automated, migrated, and enrollment-reference renewals. These records don't prove supervision or the original enrollment route. Use this only where all eligible iPads are supervised and should share the password.
 
-Fleet queues a marker, not the password. It reads the file before signing the OTA response or delivering a marked renewal. A missing, unreadable, or invalid file or a signing error stops delivery. Check failed renewals before certificate expiry. Keep both settings consistent across restarts. Removing a UDID blocks its pending marked renewal but returns future generations to stock behavior. Changing the file or reverting the image doesn't update installed profiles. Retain the old password until replacement and recovery are confirmed.
+Fleet queues a marker, not the password. It reads the file before signing the OTA response or delivering a marked renewal. A missing, unreadable, or invalid file or a signing error stops protected delivery. Check failed renewals before certificate expiry. Clearing the setting blocks pending marked renewals. New renewals use standard Fleet behavior. Changing the file or reverting the image doesn't update installed profiles. Retain the old password until replacement and recovery are confirmed.
 
 Synthetic tests cover profile contents and signing. They don't establish iPadOS acceptance, password enforcement online or offline, recovery, or persistence after replacement. Don't deploy without a separate recovery plan and an authorized device test.

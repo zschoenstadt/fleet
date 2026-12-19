@@ -7113,7 +7113,8 @@ func RenewSCEPCertificates(
 		buckets := make(map[renewalBucket][]fleet.SCEPIdentityAssociation)
 		// Preserve a deterministic order so the commands we enqueue don't depend
 		// on Go's randomized map iteration.
-		bucketOrder := make([]renewalBucket, 0, 2)
+		bucketOrder := make([]renewalBucket, 0, 3)
+		removalEnabled := mobileconfig.IPadRemovalEnabled()
 		for _, assoc := range assocsWithoutRefs {
 			personal, rights, err := renewalEnrollmentParams(ctx, ds, assoc.HostUUID)
 			if err != nil {
@@ -7122,8 +7123,8 @@ func RenewSCEPCertificates(
 			key := renewalBucket{
 				personal: personal,
 				rights:   rights,
-				removalPassword: !personal && !assoc.DEPAssignedToFleet && assoc.EnrollmentType == "Device" &&
-					mobileconfig.IPadRemovalEnabled(assoc.HostUUID),
+				removalPassword: removalEnabled && assoc.ManualIPadEnrollment && !personal &&
+					!assoc.DEPAssignedToFleet && assoc.EnrollmentType == "Device",
 			}
 			if _, ok := buckets[key]; !ok {
 				bucketOrder = append(bucketOrder, key)
@@ -8824,9 +8825,9 @@ func (svc *Service) MDMAppleProcessOTAEnrollment(
 		}
 	}
 
-	removalEnabled := !personal && mobileconfig.IPadRemovalEnabled(*binding.UDID)
+	removalEnabled := !personal && mobileconfig.IPadRemovalEnabled()
 	if removalEnabled && deviceInfo.Product == "" {
-		return nil, ctxerr.New(ctx, "expected an iPad for password-protected OTA enrollment")
+		return nil, ctxerr.New(ctx, "missing product for Company-owned OTA enrollment")
 	}
 
 	// before responding, create a host record, and assign the host to the
@@ -8864,8 +8865,8 @@ func (svc *Service) MDMAppleProcessOTAEnrollment(
 	if err != nil {
 		return nil, ctxerr.Wrap(ctx, err, "generating manual enrollment profile")
 	}
-	if removalEnabled && strings.HasPrefix(deviceInfo.Product, "iPad") {
-		enrollmentProf, err = mobileconfig.WithIPadRemovalPassword(enrollmentProf, *binding.UDID)
+	if removalEnabled && platformFromAppleProduct(deviceInfo.Product) == "ipados" {
+		enrollmentProf, err = mobileconfig.WithIPadRemovalPassword(enrollmentProf)
 		if err != nil {
 			return nil, ctxerr.Wrap(ctx, err, "preparing iPad enrollment profile")
 		}
