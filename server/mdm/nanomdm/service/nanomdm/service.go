@@ -4,9 +4,11 @@ package nanomdm
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/fleetdm/fleet/v4/server/contexts/ctxdb"
 	"github.com/fleetdm/fleet/v4/server/fleet"
+	"github.com/fleetdm/fleet/v4/server/mdm/apple/mobileconfig"
 	"github.com/fleetdm/fleet/v4/server/mdm/nanomdm/mdm"
 	"github.com/fleetdm/fleet/v4/server/mdm/nanomdm/service"
 	"github.com/fleetdm/fleet/v4/server/mdm/nanomdm/storage"
@@ -303,8 +305,14 @@ func (s *Service) CommandAndReportResults(r *mdm.Request, results *mdm.CommandRe
 	}
 
 	written := string(cmd.Raw)
+	ipadChallenge := fleet.HostSecretPlaceholder(fleet.HostSecretIPadSCEPChallenge)
+	protectedRenewal := cmd.Subtype == mdm.CommandSubtypeProfileWithSecrets && strings.Contains(written, ipadChallenge)
 	expanded, err := s.store.ExpandEmbeddedSecrets(r.Context, written)
 	if err != nil {
+		if protectedRenewal {
+			storeFailedResult("could not prepare protected iPad renewal")
+			return nil, nil
+		}
 		// This error should never happen since secrets have been validated on profile upload.
 		logger.Info("level", "error", "msg", "expanding embedded secrets", "err", err)
 		// Since this error should not happen, we simply use the command as is, without expanding secrets.
@@ -388,19 +396,41 @@ func (s *Service) CommandAndReportResults(r *mdm.Request, results *mdm.CommandRe
 		// is injected only at delivery time and never stored in the command nor
 		// shown on the /commands endpoint. This is a no-op when the profile
 		// carries no host secrets.
-		hostExpanded, didError := expandHostSecrets(string(cmd.Raw), func(hostUUID string, errorMsg string) {
+		profile := string(cmd.Raw)
+		if protectedRenewal {
+			resolved := results.Resolved()
+			if resolved == nil || resolved.Type != mdm.Device || !mobileconfig.IPadRemovalEnabled(results.UDID) ||
+				strings.Count(profile, ipadChallenge) != 1 || !strings.Contains(profile, "<string>"+ipadChallenge+"</string>") {
+				storeFailedResult("invalid protected iPad renewal target or challenge")
+				return nil, nil
+			}
+			profile = strings.Replace(profile, ipadChallenge, fleet.HostSecretPlaceholder(fleet.HostSecretSCEPChallenge), 1)
+		}
+		hostExpanded, didError := expandHostSecrets(profile, func(hostUUID string, errorMsg string) {
 			logger.Info("level", "error", "msg", "failed to expand host secrets for profile", "host_uuid", hostUUID, "err", errorMsg)
 		})
 		if didError {
 			return nil, nil
 		}
-		cmd.Raw = []byte(hostExpanded)
+		unsigned := []byte(hostExpanded)
+		if protectedRenewal {
+			unsigned, err = mobileconfig.WithIPadRemovalPassword(unsigned, results.UDID)
+			if err != nil {
+				storeFailedResult(err.Error())
+				return nil, nil
+			}
+		}
 
 		// Now we need to base64 encode and sign the configuration profile before returning it to the caller.
-		processed, err := s.ps.SignAndEncodeInstallProfile(r.Context, cmd.Raw, cmd.CommandUUID)
+		processed, err := s.ps.SignAndEncodeInstallProfile(r.Context, unsigned, cmd.CommandUUID)
 		if err != nil {
+			if protectedRenewal {
+				storeFailedResult("could not sign protected iPad renewal")
+				return nil, nil
+			}
 			logger.Info("level", "error", "msg", "signing and encoding profile", "err", err)
 			// Since this error should not normally happen, we simply use the command as is. This way the client can fetch the next command and will not be blocked.
+			cmd.Raw = unsigned
 			return &cmd.Command, nil
 		}
 		cmd.Raw = []byte(processed)

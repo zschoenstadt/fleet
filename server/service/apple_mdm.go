@@ -7097,21 +7097,18 @@ func RenewSCEPCertificates(
 	}
 
 	// Renewal profiles carry a placeholder that's expanded to a challenge bound to the host's enrollment when the
-	// command is delivered, so no challenge is stored in the command queue. That also keeps (personal, rights)
-	// buckets byte-identical across hosts.
+	// command is delivered, so no challenge is stored in the command queue.
 	scepChallengePlaceholder := fleet.HostSecretPlaceholder(fleet.HostSecretSCEPChallenge)
 
 	// Filter for ACME requirements then send a single command for all the hosts without references.
 	if len(assocsWithoutRefs) > 0 {
-		// Bucket the renewals by their (personal, rights) tuple. Every host in
+		// Bucket the renewals by permissions and removal policy. Every host in
 		// a bucket gets a byte-identical enrollment profile, so we can collapse
 		// them into a single InstallProfile command instead of one per host.
-		// The nano command tables are hot, and in practice there are only two
-		// distinct buckets (company-owned vs. BYOD), so this keeps renewal write
-		// traffic close to the pre-BYOD single-command behaviour.
 		type renewalBucket struct {
-			personal bool
-			rights   int
+			personal        bool
+			rights          int
+			removalPassword bool
 		}
 		buckets := make(map[renewalBucket][]fleet.SCEPIdentityAssociation)
 		// Preserve a deterministic order so the commands we enqueue don't depend
@@ -7122,7 +7119,12 @@ func RenewSCEPCertificates(
 			if err != nil {
 				return ctxerr.Wrap(ctx, err, "getting stored enrollment permissions for renewal")
 			}
-			key := renewalBucket{personal: personal, rights: rights}
+			key := renewalBucket{
+				personal: personal,
+				rights:   rights,
+				removalPassword: !personal && !assoc.DEPAssignedToFleet && assoc.EnrollmentType == "Device" &&
+					mobileconfig.IPadRemovalEnabled(assoc.HostUUID),
+			}
 			if _, ok := buckets[key]; !ok {
 				bucketOrder = append(bucketOrder, key)
 			}
@@ -7144,10 +7146,14 @@ func RenewSCEPCertificates(
 				return ctxerr.Wrap(ctx, err, "building renewal URL with personal flag")
 			}
 
+			challenge := scepChallengePlaceholder
+			if key.removalPassword {
+				challenge = fleet.HostSecretPlaceholder(fleet.HostSecretIPadSCEPChallenge)
+			}
 			profile, err := apple_mdm.GenerateEnrollmentProfileMobileconfig(
 				appConfig.OrgInfo.OrgName,
 				renewURL,
-				scepChallengePlaceholder,
+				challenge,
 				mdmPushCertTopic,
 				key.rights,
 				false, // renewal: must NOT carry the new-enrollment Subject marker
@@ -8818,6 +8824,11 @@ func (svc *Service) MDMAppleProcessOTAEnrollment(
 		}
 	}
 
+	removalEnabled := !personal && mobileconfig.IPadRemovalEnabled(*binding.UDID)
+	if removalEnabled && deviceInfo.Product == "" {
+		return nil, ctxerr.New(ctx, "expected an iPad for password-protected OTA enrollment")
+	}
+
 	// before responding, create a host record, and assign the host to the
 	// team that matches the enroll secret provided.
 	// Recorded on a new host until its Authenticate arrives, so that check-in sees a personal host.
@@ -8852,6 +8863,12 @@ func (svc *Service) MDMAppleProcessOTAEnrollment(
 	)
 	if err != nil {
 		return nil, ctxerr.Wrap(ctx, err, "generating manual enrollment profile")
+	}
+	if removalEnabled && strings.HasPrefix(deviceInfo.Product, "iPad") {
+		enrollmentProf, err = mobileconfig.WithIPadRemovalPassword(enrollmentProf, *binding.UDID)
+		if err != nil {
+			return nil, ctxerr.Wrap(ctx, err, "preparing iPad enrollment profile")
+		}
 	}
 	signed, err := mdmcrypto.Sign(ctx, enrollmentProf, svc.ds)
 	if err != nil {

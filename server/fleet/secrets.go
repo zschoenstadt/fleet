@@ -53,6 +53,10 @@ const (
 	// consumed or expires.
 	HostSecretSCEPChallenge = "SCEP_CHALLENGE" // nolint:gosec // G101: this is a constant identifier, not a credential
 
+	// HostSecretIPadSCEPChallenge marks a renewal that also requires a removal
+	// password. Only NanoMDM can turn it into a regular SCEP challenge at delivery.
+	HostSecretIPadSCEPChallenge = "IPAD_SCEP_CHALLENGE"
+
 	// HostSecretConditionalAccessSCEPChallenge is the host secret type for the one-time challenge of Fleet's conditional
 	// access SCEP server. It's created for the host the first time the profile is sent and re-sent unchanged until
 	// it's consumed or expires.

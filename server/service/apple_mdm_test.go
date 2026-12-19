@@ -6248,6 +6248,41 @@ func TestRenewSCEPCertificatesBranches(t *testing.T) {
 			expectedError: true,
 		},
 		{
+			name: "only listed Company-owned iPads queue the protected renewal marker",
+			customExpectations: func(t *testing.T, ds *mock.Store, cfg *config.FleetConfig, appleStore *mdmmock.MDMAppleStore, commander *apple_mdm.MDMAppleCommander) {
+				t.Setenv("FLEET_MDM_IPAD_REMOVAL_UDIDS", "first, second, personal, automated")
+				t.Setenv("FLEET_MDM_IPAD_REMOVAL_PASSWORD_FILE", "")
+				ds.GetHostCertAssociationsToExpireFunc = func(context.Context, int, int) ([]fleet.SCEPIdentityAssociation, error) {
+					return []fleet.SCEPIdentityAssociation{
+						{HostUUID: "first", EnrollmentType: "Device"},
+						{HostUUID: "other", EnrollmentType: "Device"},
+						{HostUUID: "second", EnrollmentType: "Device"},
+						{HostUUID: "automated", EnrollmentType: "Device", DEPAssignedToFleet: true},
+						{HostUUID: "personal", EnrollmentType: "Device"},
+					}, nil
+				}
+				ds.GetHostMDMAppleEnrollmentPermissionsFunc = func(_ context.Context, id string) (*fleet.HostMDMApplePermissions, error) {
+					return &fleet.HostMDMApplePermissions{IsPersonalEnrollment: id == "personal", AccessRights: apple_mdm.MDMAccessRightAll}, nil
+				}
+				var protected, stock []string
+				appleStore.EnqueueCommandFunc = func(_ context.Context, ids []string, cmd *mdm.CommandWithSubtype) (map[string]error, error) {
+					require.Equal(t, mdm.CommandSubtypeProfileWithSecrets, cmd.Subtype)
+					require.NotContains(t, string(cmd.Raw), "RemovalPassword")
+					if strings.Contains(string(cmd.Raw), fleet.HostSecretPlaceholder(fleet.HostSecretIPadSCEPChallenge)) {
+						protected = append(protected, ids...)
+					} else {
+						require.Contains(t, string(cmd.Raw), fleet.HostSecretPlaceholder(fleet.HostSecretSCEPChallenge))
+						stock = append(stock, ids...)
+					}
+					return map[string]error{}, nil
+				}
+				t.Cleanup(func() {
+					require.ElementsMatch(t, []string{"first", "second"}, protected)
+					require.ElementsMatch(t, []string{"other", "automated", "personal"}, stock)
+				})
+			},
+		},
+		{
 			name: "InstallProfile for hostsWithoutRefs",
 			customExpectations: func(t *testing.T, ds *mock.Store, cfg *config.FleetConfig, appleStore *mdmmock.MDMAppleStore, commander *apple_mdm.MDMAppleCommander) {
 				var wantCommandUUID string

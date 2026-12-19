@@ -2,18 +2,122 @@ package nanomdm
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/fleetdm/fleet/v4/server/contexts/ctxdb"
 	"github.com/fleetdm/fleet/v4/server/fleet"
+	apple_mdm "github.com/fleetdm/fleet/v4/server/mdm/apple"
 	"github.com/fleetdm/fleet/v4/server/mdm/nanomdm/mdm"
 	mock "github.com/fleetdm/fleet/v4/server/mock/mdm"
+	"github.com/jmoiron/sqlx"
 	"github.com/micromdm/nanolib/log"
+	"github.com/smallstep/pkcs7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"howett.net/plist"
 )
+
+func TestIPadRemovalRenewal(t *testing.T) {
+	const password = `synthetic<&"$FLEET_SECRET_TEST`
+	t.Setenv("FLEET_MDM_IPAD_REMOVAL_UDIDS", "first,second")
+	marker := fleet.HostSecretPlaceholder(fleet.HostSecretIPadSCEPChallenge)
+	queued, err := apple_mdm.GenerateEnrollmentProfileMobileconfig("Test", "https://example.org", marker, "topic", apple_mdm.MDMAccessRightAll, false)
+	require.NoError(t, err)
+	ca, key, err := apple_mdm.NewSCEPCACertKey()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, device, secret, failure string
+	}{
+		{"first iPad", "first", password, ""},
+		{"second iPad", "second", password + "\n", ""},
+		{"not listed", "other", password, "target"},
+		{"missing", "first", "", "cannot read"},
+		{"unreadable", "first", "", "cannot read"},
+		{"empty", "first", "", "invalid"},
+		{"blank", "first", " \t\n", "invalid"},
+		{"multiple lines", "first", "first\nsecond", "invalid"},
+		{"invalid XML", "first", "invalid\x00", "invalid"},
+		{"invalid UTF-8", "first", "\xff", "invalid"},
+		{"signing failure", "first", password, "could not sign"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "removal")
+			if tc.name == "unreadable" {
+				path = t.TempDir()
+			} else if tc.name != "missing" {
+				require.NoError(t, os.WriteFile(path, []byte(tc.secret), 0600))
+			}
+			t.Setenv("FLEET_MDM_IPAD_REMOVAL_PASSWORD_FILE", path)
+			ds := new(mock.MDMAppleStore)
+			ds.RetrieveNextCommandFunc = func(*mdm.Request, bool) (*mdm.CommandWithSubtype, error) {
+				cmd := &mdm.CommandWithSubtype{Subtype: mdm.CommandSubtypeProfileWithSecrets}
+				cmd.CommandUUID, cmd.Command.Command.RequestType, cmd.Raw = "renew", "InstallProfile", queued
+				return cmd, nil
+			}
+			ds.ExpandEmbeddedSecretsFunc = func(_ context.Context, raw string) (string, error) { return raw, nil }
+			ds.ExpandHostSecretsFunc = func(_ context.Context, raw, device string) (string, error) {
+				require.Equal(t, tc.device, device)
+				require.NotContains(t, raw, "RemovalPassword")
+				return strings.ReplaceAll(raw, fleet.HostSecretPlaceholder(fleet.HostSecretSCEPChallenge), "challenge-"+device), nil
+			}
+			ds.GetAllMDMConfigAssetsByNameFunc = func(context.Context, []fleet.MDMAssetName, sqlx.QueryerContext) (map[fleet.MDMAssetName]fleet.MDMConfigAsset, error) {
+				if tc.failure == "could not sign" {
+					return nil, errors.New(password)
+				}
+				return map[fleet.MDMAssetName]fleet.MDMConfigAsset{
+					fleet.MDMAssetCACert: {Value: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})},
+					fleet.MDMAssetCAKey:  {Value: pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})},
+				}, nil
+			}
+			var failure *mdm.CommandResults
+			ds.StoreCommandReportFunc = func(_ *mdm.Request, result *mdm.CommandResults) error {
+				if result.Status == "Error" {
+					failure = result
+				}
+				return nil
+			}
+			s := New(ds, WithProfileService(apple_mdm.NewMDMAppleCommander(ds, nil)))
+			cmd, err := s.CommandAndReportResults(&mdm.Request{Context: t.Context()}, &mdm.CommandResults{
+				Enrollment: mdm.Enrollment{UDID: tc.device}, Status: "Idle",
+			})
+			require.NoError(t, err)
+			require.NotContains(t, string(queued), "RemovalPassword")
+			if tc.failure != "" {
+				require.Nil(t, cmd)
+				require.NotNil(t, failure)
+				require.Contains(t, failure.ErrorChain[0].LocalizedDescription, tc.failure)
+				require.NotContains(t, string(failure.Raw), "synthetic")
+				require.NotContains(t, string(failure.Raw), path)
+				return
+			}
+			require.Nil(t, failure)
+			require.NotNil(t, cmd)
+			var install struct {
+				Command struct{ Payload []byte }
+			}
+			_, err = plist.Unmarshal(cmd.Raw, &install)
+			require.NoError(t, err)
+			signed, err := pkcs7.Parse(install.Command.Payload)
+			require.NoError(t, err)
+			require.NoError(t, signed.Verify())
+			var profile map[string]any
+			_, err = plist.Unmarshal(signed.Content, &profile)
+			require.NoError(t, err)
+			require.NotContains(t, profile, "PayloadRemovalDisallowed")
+			require.NotContains(t, string(signed.Content), apple_mdm.FleetEnrollmentSubjectOU)
+			require.Contains(t, string(signed.Content), "challenge-"+tc.device)
+			payloads := profile["PayloadContent"].([]any)
+			require.Len(t, payloads, 3)
+			require.Equal(t, password, payloads[2].(map[string]any)["RemovalPassword"])
+		})
+	}
+}
 
 func TestCommandAndReportResultsPrimaryDBUse(t *testing.T) {
 	ds := new(mock.MDMAppleStore)

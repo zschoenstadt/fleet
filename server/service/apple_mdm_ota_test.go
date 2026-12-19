@@ -9,6 +9,8 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,7 +19,9 @@ import (
 	apple_mdm "github.com/fleetdm/fleet/v4/server/mdm/apple"
 	"github.com/fleetdm/fleet/v4/server/mock"
 	"github.com/jmoiron/sqlx"
+	"github.com/smallstep/pkcs7"
 	"github.com/stretchr/testify/require"
+	"howett.net/plist"
 )
 
 // newOTATestSigner returns a certificate issued by ca, carrying binding unless it's nil.
@@ -94,6 +98,74 @@ func TestMDMAppleProcessOTAEnrollmentSCEPChallenges(t *testing.T) {
 	})
 
 	phaseOne := &apple_mdm.AppleMDMCertificateBindingExtension{Purpose: fleet.AppleMDMCertPurposeOTAPhaseOne, UDID: new(udid), Serial: new(serial)}
+	t.Run("phase 2 iPad removal password", func(t *testing.T) {
+		signer := newOTATestSigner(t, ca, caKey, phaseOne)
+		apns, _, err := generateCertWithAPNsTopic()
+		require.NoError(t, err)
+		ds := newDS()
+		getAssets := ds.GetAllMDMConfigAssetsByNameFunc
+		ds.GetAllMDMConfigAssetsByNameFunc = func(ctx context.Context, names []fleet.MDMAssetName, q sqlx.QueryerContext) (map[fleet.MDMAssetName]fleet.MDMConfigAsset, error) {
+			assets, err := getAssets(ctx, names, q)
+			assets[fleet.MDMAssetAPNSCert] = fleet.MDMConfigAsset{Value: apns}
+			assets[fleet.MDMAssetCAKey] = fleet.MDMConfigAsset{Value: pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(caKey)})}
+			return assets, err
+		}
+		ds.IngestMDMAppleDeviceFromOTAEnrollmentFunc = func(context.Context, *uint, string, fleet.MDMAppleMachineInfo, fleet.PersonalEnrollmentType) (string, error) {
+			return "", nil
+		}
+		ds.InsertAppleSoftwareUpdateDeviceIDFunc = func(context.Context, string, string) error { return nil }
+		svc, ctx := newTestService(t, ds, nil, nil)
+		enroll := func(product string, personal bool) ([]byte, error) {
+			return svc.MDMAppleProcessOTAEnrollment(ctx, []*x509.Certificate{signer}, signer, secret, "", personal,
+				fleet.MDMAppleMachineInfo{UDID: udid, Serial: serial, Product: product})
+		}
+		const password = `test<&"'</string><key>Injected</key>`
+		path := filepath.Join(t.TempDir(), "removal")
+		t.Setenv("FLEET_MDM_IPAD_REMOVAL_PASSWORD_FILE", path)
+		t.Setenv("FLEET_MDM_IPAD_REMOVAL_UDIDS", "")
+		stock, err := enroll("iPad14,1", false)
+		require.NoError(t, err)
+		original, err := pkcs7.Parse(stock)
+		require.NoError(t, err)
+		require.NotContains(t, string(original.Content), "Removal")
+		t.Setenv("FLEET_MDM_IPAD_REMOVAL_UDIDS", "other")
+		unlisted, err := enroll("iPad14,1", false)
+		require.NoError(t, err)
+		unchanged, err := pkcs7.Parse(unlisted)
+		require.NoError(t, err)
+		require.Equal(t, original.Content, unchanged.Content)
+		t.Setenv("FLEET_MDM_IPAD_REMOVAL_UDIDS", udid+",second-ipad")
+		_, err = enroll("iPad14,1", true)
+		require.NoError(t, err)
+		_, err = enroll("MacBookPro18,4", false)
+		require.NoError(t, err)
+		_, err = enroll("", false)
+		require.ErrorContains(t, err, "expected an iPad")
+		resp, err := enroll("iPad14,1", false)
+		require.ErrorContains(t, err, "cannot read iPad removal password")
+		require.Nil(t, resp)
+		require.NoError(t, os.WriteFile(path, []byte(password+"\r\n"), 0600))
+		resp, err = enroll("iPad14,1", false)
+		require.NoError(t, err)
+		signed, err := pkcs7.Parse(resp)
+		require.NoError(t, err)
+		require.NoError(t, signed.Verify())
+		var got, want map[string]any
+		_, err = plist.Unmarshal(signed.Content, &got)
+		require.NoError(t, err)
+		_, err = plist.Unmarshal(original.Content, &want)
+		require.NoError(t, err)
+		require.Equal(t, true, got["HasRemovalPasscode"])
+		payloads := got["PayloadContent"].([]any)
+		require.Len(t, payloads, 3)
+		removal := payloads[2].(map[string]any)
+		require.Equal(t, "com.apple.profileRemovalPassword", removal["PayloadType"])
+		require.Equal(t, password, removal["RemovalPassword"])
+		require.NotContains(t, removal, "Injected")
+		delete(got, "HasRemovalPasscode")
+		got["PayloadContent"] = payloads[:2]
+		require.Equal(t, want, got)
+	})
 	rejected := []struct {
 		name       string
 		binding    *apple_mdm.AppleMDMCertificateBindingExtension
